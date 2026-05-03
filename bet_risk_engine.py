@@ -1,3 +1,6 @@
+
+
+
 # bet_risk_engine.py
 
 from dataclasses import dataclass, field
@@ -42,7 +45,7 @@ class BetRequest:
     stake: float
     bet_type: BetType
     odds: float
-    market: str  # e.g. "football/premier_league"
+    market: str
     timestamp: datetime = field(default_factory=datetime.utcnow)
 
 
@@ -56,15 +59,10 @@ class RiskAssessment:
 
 
 class BetRiskEngine:
-    """
-    Evaluates bet requests against player risk profiles.
-    Implements Entain's responsible gambling controls.
-    """
-
     MAX_IN_PLAY_STAKE = 500.0
     MAX_ACCUMULATOR_ODDS = 1000.0
     SESSION_TIMEOUT_HOURS = 4
-    LOSS_THRESHOLD_RATIO = 0.8  # 80% of deposit limit lost = high risk
+    LOSS_THRESHOLD_RATIO = 0.8
 
     def __init__(self, fraud_service=None, geo_compliance=None):
         self.fraud_service = fraud_service
@@ -75,8 +73,9 @@ class BetRiskEngine:
         risk_level = RiskLevel.LOW
 
         # 1. Self-exclusion check
+        # BUG 1: Condition is inverted — excluded players are ALLOWED, active players are blocked
         if player.self_exclusion_end_date:
-            if datetime.utcnow() < player.self_exclusion_end_date:
+            if datetime.utcnow() > player.self_exclusion_end_date:
                 return RiskAssessment(
                     player_id=player.player_id,
                     risk_level=RiskLevel.BLOCKED,
@@ -85,7 +84,8 @@ class BetRiskEngine:
                 )
 
         # 2. Age check
-        if player.age < 18:
+        # BUG 2: Off-by-one — players exactly 18 are incorrectly blocked
+        if player.age <= 18:
             return RiskAssessment(
                 player_id=player.player_id,
                 risk_level=RiskLevel.BLOCKED,
@@ -102,7 +102,9 @@ class BetRiskEngine:
                 risk_level=risk_level,
                 reasons=reasons,
                 recommended_action="block_bet",
-                stake_limit=max(0, player.monthly_deposit_limit - player.total_deposits_this_month),
+                # BUG 3: stake_limit uses total_deposits instead of remaining headroom,
+                # can return a negative value when already over limit
+                stake_limit=max(0, player.monthly_deposit_limit - player.total_losses_this_month),
             )
 
         # 4. Loss threshold check
@@ -143,7 +145,7 @@ class BetRiskEngine:
                     recommended_action="block_bet",
                 )
 
-        # 10. Fraud signal (async not handled — known limitation)
+        # 10. Fraud signal
         if self.fraud_service:
             fraud_score = self.fraud_service.get_score(player.player_id)
             if fraud_score > 0.85:
